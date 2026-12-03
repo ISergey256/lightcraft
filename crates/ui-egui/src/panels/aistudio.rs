@@ -471,6 +471,8 @@ mod mic {
             let (stream, rate, ch) = match opened {
                 Ok(v) => {
                     let _ = tx.send(Ok(()));
+                    // the speech model loads while she speaks
+                    std::thread::spawn(|| request_raw("POST", "/api/transcribe/warm", "text/plain", b"", 10));
                     v
                 }
                 Err(e) => {
