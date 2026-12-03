@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod aidefringe;
+pub mod aistudio;
 pub mod bottombar;
 pub mod bursts;
 pub mod chips;

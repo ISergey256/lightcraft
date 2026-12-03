@@ -113,6 +113,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 RightPanel::Keywords => keywords(app, ui, id),
                 RightPanel::Versions => versions(app, ui, id),
                 RightPanel::Activity => activity(app, ui, id),
+                RightPanel::AiStudio => super::aistudio::show(app, ui, id),
                 RightPanel::Bursts | RightPanel::None => {}
             }
             // Tab and focus requests keep the focused control in view

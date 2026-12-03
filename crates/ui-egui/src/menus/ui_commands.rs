@@ -159,6 +159,11 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("panel.editKeywords", "Edit Keywords", Some("Cmd+Shift+K"), ""),
     ("panel.activity", "History", None, "Window"),
     ("panel.bursts", "Bursts", None, "Window"),
+    ("panel.aistudio", "AI Studio", Some("Shift+A"), "Window"),
+    ("aistudio.process", "Process with AI Studio", None, ""),
+    ("aistudio.comment", "Comment for AI Studio", None, ""),
+    ("aistudio.status", "AI Studio Status", None, ""),
+    ("aistudio.openResults", "Open AI Studio Results", None, ""),
     ("panel.close", "Close Panel", None, ""),
     // the Color Mixer's layout {tab?: mixer|point, adjust?: hsl|color, group?: hue|sat|lum|all,
     // band?: red…magenta}: opens it in the Edit panel (the sliders are the mixer.* controls)

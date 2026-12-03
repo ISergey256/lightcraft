@@ -239,6 +239,9 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
         let ctx = app.tasks.repaint.clone().unwrap_or_default();
         return Some(crate::lightroom_import::command(app, id, p, &ctx));
     }
+    if id.starts_with("aistudio.") {
+        return Some(crate::panels::aistudio::command(app, id, p));
+    }
     if id == "develop.auto" {
         return Some(crate::auto_settings::command(app, p));
     }
@@ -1158,6 +1161,10 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         }
         "panel.activity" => {
             panel(app, ctx, RightPanel::Activity, "History");
+            Ok(Value::Null)
+        }
+        "panel.aistudio" => {
+            panel(app, ctx, RightPanel::AiStudio, "AI Studio");
             Ok(Value::Null)
         }
         "panel.bursts" => {

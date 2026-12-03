@@ -37,6 +37,8 @@ pub enum RightPanel {
     Profiles,
     /// Assisted Culling's bursts, to arrange by hand (Window ▸ Bursts).
     Bursts,
+    /// AI Studio (this fork): send photos to the local AI Studio service.
+    AiStudio,
 }
 
 impl RightPanel {

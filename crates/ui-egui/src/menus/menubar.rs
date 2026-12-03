@@ -504,6 +504,7 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "panel.redeye" => panel(RightPanel::RedEye),
         "panel.versions" => panel(RightPanel::Versions),
         "panel.activity" => panel(RightPanel::Activity),
+        "panel.aistudio" => panel(RightPanel::AiStudio),
         "panel.info" => panel(RightPanel::Info),
         "panel.keywords" => panel(RightPanel::Keywords),
         "panel.bursts" => panel(RightPanel::Bursts),

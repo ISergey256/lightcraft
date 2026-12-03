@@ -103,6 +103,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             if icon_button(ui, "activity", Icon::Activity, sz, app.ui.right == RightPanel::Activity, true, "History & Activity (Y)").clicked() {
                 let _ = app.run("panel.activity", json!({}));
             }
+            separator(ui, &t);
+            if icon_button(ui, "aistudio", Icon::Brush, sz, app.ui.right == RightPanel::AiStudio, has_photo, "AI Студия (Shift+A)").clicked() {
+                let _ = app.run("panel.aistudio", json!({}));
+            }
             if icon_button(ui, "more", Icon::More, sz, false, true, "More").clicked() {
                 app.ui.dialog = Some(crate::state::Dialog::About);
             }

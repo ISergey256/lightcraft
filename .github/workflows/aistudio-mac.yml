@@ -1,0 +1,56 @@
+# AI Studio fork: builds an ad-hoc signed LightCraft.app (Apple silicon) with the AI Studio panel.
+name: AI Studio macOS build
+on:
+  workflow_dispatch:
+  push:
+    branches: [aistudio]
+permissions:
+  contents: read
+concurrency:
+  group: aistudio-mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: cc9269cd8d8258785dac603fba3122e5d2556795
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          targets: aarch64-apple-darwin
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ runner.temp }}/targets
+          key: aistudio-mac-${{ hashFiles('Cargo.lock') }}
+          restore-keys: aistudio-mac-
+      - name: Build the app (ad-hoc signed)
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/targets
+          DIST: ${{ runner.temp }}/dist
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+        run: bash packaging/macos/package.sh --arch aarch64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lightcraft-aistudio-macos-aarch64
+          path: ${{ runner.temp }}/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
