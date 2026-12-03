@@ -46,6 +46,27 @@ struct Studio {
     styles: Vec<(String, String)>,
     styles_asked: bool,
     style: String,
+    /// Note for the developer (what she did not like / what is missing).
+    feedback: String,
+    feedback_sent: bool,
+    /// Microphone: the field being dictated into, and the field whose recording is being transcribed.
+    recording: Option<Field>,
+    transcribing: Option<Field>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Field {
+    Brief,
+    Comment,
+    Feedback,
+}
+
+fn field_text(s: &mut Studio, f: Field) -> &mut String {
+    match f {
+        Field::Brief => &mut s.brief,
+        Field::Comment => &mut s.comment,
+        Field::Feedback => &mut s.feedback,
+    }
 }
 
 fn state() -> &'static Arc<Mutex<Studio>> {
@@ -76,13 +97,17 @@ fn encode(s: &str) -> String {
 
 fn request(method: &str, path: &str, form: &[(&str, &str)]) -> Result<Value, String> {
     let body = form.iter().map(|(k, v)| format!("{}={}", encode(k), encode(v))).collect::<Vec<_>>().join("&");
+    request_raw(method, path, "application/x-www-form-urlencoded", body.as_bytes(), 60)
+}
+
+fn request_raw(method: &str, path: &str, kind: &str, body: &[u8], timeout_s: u64) -> Result<Value, String> {
     let mut s = TcpStream::connect(HOST).map_err(|_| "AI Студия не отвечает (сервис на этом Mac не запущен)".to_string())?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
-    s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(|e| e.to_string())?;
+    s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&raw);
@@ -244,6 +269,23 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Va
             });
             Ok(Value::Null)
         }
+        "aistudio.feedback" => {
+            let text = p.get("text").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| with(|s| s.feedback.clone()));
+            if text.trim().is_empty() {
+                return Err("Напишите замечание".into());
+            }
+            let job = with(|s| s.job_id.clone()).unwrap_or_default();
+            let photo = app.session.active().and_then(|a| photo_in_job(app, a).or_else(|| file_of(app, a).map(|f| f.to_string_lossy().into_owned()))).unwrap_or_default();
+            spawn(&ctx, move || {
+                request("POST", "/api/feedback", &[("text", &text), ("source", "lightcraft"), ("job", &job), ("photo", &photo)])?;
+                with(|s| {
+                    s.feedback.clear();
+                    s.feedback_sent = true;
+                });
+                Ok(())
+            });
+            Ok(Value::Null)
+        }
         "aistudio.status" => Ok(with(|s| s.job.clone()).unwrap_or(Value::Null)),
         "aistudio.openResults" => {
             let out = with(|s| s.job.as_ref().and_then(|j| j.get("out_dir")).and_then(Value::as_str).map(str::to_string)).ok_or("Пока нет результатов")?;
@@ -310,6 +352,204 @@ fn style_picker(ctx: &egui::Context, ui: &mut egui::Ui) {
     with(|s| s.style = cur);
 }
 
+/// "What did you not like, what is missing": saved on the service for the developer, nothing automatic.
+fn feedback_box(app: &mut LightcraftApp, ctx: &egui::Context, ui: &mut egui::Ui, busy: bool) {
+    egui::CollapsingHeader::new("💬 Замечание: что не понравилось или чего не хватает").id_salt("aistudio-feedback").show(ui, |ui| {
+        let mut text = with(|s| s.feedback.clone());
+        crate::text_field::TextField::multiline("field:aistudio-feedback", &mut text)
+            .rows(3)
+            .hint("Пишите или говорите как есть: всё сохранится, потом разберём и доделаем")
+            .label("Замечание")
+            .width(f32::INFINITY)
+            .show(ui);
+        with(|s| {
+            if s.feedback != text {
+                s.feedback_sent = false;
+            }
+            s.feedback = text;
+        });
+        mic_button(ctx, ui, Field::Feedback);
+        ui.add_enabled_ui(!busy, |ui| {
+            if crate::widgets::text_button(ui, "aistudio-feedback-send", "Отправить замечание", false).clicked() {
+                if let Err(e) = app.run("aistudio.feedback", json!({})) {
+                    with(|s| s.error = Some(e));
+                }
+            }
+        });
+        if with(|s| s.feedback_sent) {
+            ui.label("Сохранено, спасибо!");
+        }
+    });
+}
+
+/// 🎤 toggle under a text field: records until pressed again, then the studio service transcribes the speech
+/// (Whisper on this Mac) and the text is added to the field.
+fn mic_button(ctx: &egui::Context, ui: &mut egui::Ui, field: Field) {
+    let (rec, trans) = with(|s| (s.recording, s.transcribing));
+    let salt = format!("aistudio-mic-{field:?}");
+    if trans == Some(field) {
+        ui.label("Распознаю речь…");
+        return;
+    }
+    let label = if rec == Some(field) { "⏹ Стоп (говорите…)" } else { "🎤 Сказать голосом" };
+    let other_busy = rec.is_some_and(|r| r != field) || trans.is_some();
+    ui.add_enabled_ui(!other_busy, |ui| {
+        if crate::widgets::text_button(ui, &salt, label, rec == Some(field)).clicked() {
+            if rec == Some(field) {
+                mic::stop();
+            } else {
+                match mic::start(ctx.clone(), field) {
+                    Ok(()) => with(|s| {
+                        s.recording = Some(field);
+                        s.error = None;
+                    }),
+                    Err(e) => with(|s| s.error = Some(e)),
+                }
+            }
+        }
+    });
+    if rec == Some(field) {
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod mic {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    use super::{Field, field_text, request_raw, with};
+
+    static STOP: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn stop() {
+        STOP.store(true, Ordering::SeqCst);
+    }
+
+    /// Records on its own thread (an audio stream must stay on the thread that made it) until `stop`.
+    pub(super) fn start(ctx: egui::Context, field: Field) -> Result<(), String> {
+        STOP.store(false, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
+            let opened = (|| -> Result<(cpal::Stream, u32, u16), String> {
+                let dev = cpal::default_host().default_input_device().ok_or("Микрофон не найден")?;
+                let sup = dev.default_input_config().map_err(|e| format!("Микрофон: {e}"))?;
+                let (rate, ch) = (sup.sample_rate(), sup.channels());
+                let cfg = sup.config();
+                let err = |e| log::warn!("microphone: {e}");
+                let buf = samples.clone();
+                let stream = match sup.sample_format() {
+                    cpal::SampleFormat::I16 => dev.build_input_stream::<i16, _, _>(
+                        cfg,
+                        move |d: &[i16], _: &cpal::InputCallbackInfo| {
+                            if let Ok(mut b) = buf.lock() {
+                                b.extend(d.iter().map(|&v| f32::from(v) / 32768.0));
+                            }
+                        },
+                        err,
+                        None,
+                    ),
+                    _ => dev.build_input_stream::<f32, _, _>(
+                        cfg,
+                        move |d: &[f32], _: &cpal::InputCallbackInfo| {
+                            if let Ok(mut b) = buf.lock() {
+                                b.extend_from_slice(d);
+                            }
+                        },
+                        err,
+                        None,
+                    ),
+                }
+                .map_err(|e| format!("Нет доступа к микрофону (Системные настройки → Конфиденциальность → Микрофон): {e}"))?;
+                stream.play().map_err(|e| format!("Микрофон: {e}"))?;
+                Ok((stream, rate, ch))
+            })();
+            let (stream, rate, ch) = match opened {
+                Ok(v) => {
+                    let _ = tx.send(Ok(()));
+                    v
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            // at most 3 minutes
+            for _ in 0..(3 * 60 * 10) {
+                if STOP.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            drop(stream);
+            let pcm = samples.lock().map(|b| b.clone()).unwrap_or_default();
+            with(|s| {
+                s.recording = None;
+                s.transcribing = Some(field);
+            });
+            ctx.request_repaint();
+            let r = request_raw("POST", "/api/transcribe", "audio/wav", &wav(&pcm, rate, ch), 300);
+            with(|s| {
+                s.transcribing = None;
+                match r {
+                    Ok(v) => {
+                        let t = v.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().trim().to_string();
+                        if t.is_empty() {
+                            s.error = Some("Не расслышал: попробуйте ещё раз, ближе к микрофону".into());
+                        } else {
+                            let f = field_text(s, field);
+                            if !f.is_empty() && !f.ends_with(' ') {
+                                f.push(' ');
+                            }
+                            f.push_str(&t);
+                        }
+                    }
+                    Err(e) => s.error = Some(e),
+                }
+            });
+            ctx.request_repaint();
+        });
+        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "Микрофон не ответил".to_string())?
+    }
+
+    /// 32-bit float PCM WAV.
+    fn wav(pcm: &[f32], rate: u32, ch: u16) -> Vec<u8> {
+        let data = (pcm.len() * 4) as u32;
+        let mut o = Vec::with_capacity(44 + data as usize);
+        o.extend_from_slice(b"RIFF");
+        o.extend_from_slice(&(36 + data).to_le_bytes());
+        o.extend_from_slice(b"WAVEfmt ");
+        o.extend_from_slice(&16u32.to_le_bytes());
+        o.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+        o.extend_from_slice(&ch.to_le_bytes());
+        o.extend_from_slice(&rate.to_le_bytes());
+        o.extend_from_slice(&(rate * u32::from(ch) * 4).to_le_bytes());
+        o.extend_from_slice(&(ch * 4).to_le_bytes());
+        o.extend_from_slice(&32u16.to_le_bytes());
+        o.extend_from_slice(b"data");
+        o.extend_from_slice(&data.to_le_bytes());
+        for v in pcm {
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+mod mic {
+    use super::Field;
+
+    pub(super) fn stop() {}
+
+    pub(super) fn start(_ctx: egui::Context, _field: Field) -> Result<(), String> {
+        Err("Голосовой ввод в этой сборке не поддерживается".into())
+    }
+}
+
 const STAGE: &[(&str, &str)] = &[("queued", "в очереди"), ("processing", "обрабатывается"), ("done", "готово"), ("error", "ошибка")];
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, active: PhotoId) {
@@ -336,6 +576,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, active: PhotoId) {
             .width(f32::INFINITY)
             .show(ui);
         with(|s| s.brief = brief);
+        mic_button(&ctx, ui, Field::Brief);
         style_picker(&ctx, ui);
         ui.add_enabled_ui(!busy && n > 0, |ui| {
             if crate::widgets::text_button(ui, "aistudio-process", &format!("Обработать ({n})"), true).clicked() {
@@ -348,6 +589,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, active: PhotoId) {
         if let Some(e) = &error {
             ui.label(egui::RichText::new(e).color(t.reject));
         }
+        feedback_box(app, &ctx, ui, busy);
         let Some(job) = job else {
             if busy {
                 ui.label(dim("Отправляю…"));
@@ -403,6 +645,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, active: PhotoId) {
             .label("Комментарий к фото")
             .width(f32::INFINITY)
             .show(ui);
+        with(|s| s.comment = comment.clone());
+        mic_button(&ctx, ui, Field::Comment);
+        let comment = with(|s| s.comment.clone());
         let mut all = with(|s| s.comment_all);
         ui.checkbox(&mut all, "применить ко всем фото съёмки");
         with(|s| {

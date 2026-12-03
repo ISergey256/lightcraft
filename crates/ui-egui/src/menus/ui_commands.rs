@@ -162,6 +162,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("panel.aistudio", "AI Studio", Some("Shift+A"), "Window"),
     ("aistudio.process", "Process with AI Studio", None, ""),
     ("aistudio.comment", "Comment for AI Studio", None, ""),
+    ("aistudio.feedback", "Send a Note to the AI Studio Developer", None, ""),
     ("aistudio.status", "AI Studio Status", None, ""),
     ("aistudio.openResults", "Open AI Studio Results", None, ""),
     ("panel.close", "Close Panel", None, ""),
