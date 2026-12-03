@@ -1,9 +1,8 @@
 # AI Studio fork: builds an ad-hoc signed LightCraft.app (Apple silicon) with the AI Studio panel.
 name: AI Studio macOS build
+# Manual only: the app is built on her Mac (~/AI/build.sh). Run this only for a downloadable DMG.
 on:
   workflow_dispatch:
-  push:
-    branches: [aistudio]
 permissions:
   contents: read
 concurrency:
