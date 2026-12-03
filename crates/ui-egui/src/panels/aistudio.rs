@@ -3,7 +3,8 @@
 //! active photo, takes a comment for it, and imports the finished photos into the library next to their originals.
 //!
 //! Commands (so the CLI and the control channel can do what the panel does):
-//! - `aistudio.process {brief, ids?}`: start a job for the selected photos (or `ids`).
+//! - `aistudio.process {brief, style?, ids?}`: start a job for the selected photos (or `ids`) in one of her
+//!   learned looks (`style`: an id from `/api/styles`; "" = her overall look, "none" = neutral).
 //! - `aistudio.comment {text, all?}`: a comment on the active photo of the current job.
 //! - `aistudio.status`: the current job, as the service reports it.
 //! - `aistudio.openResults`: reveal the job's result folder in Finder.
@@ -41,6 +42,10 @@ struct Studio {
     polling: bool,
     /// Result file -> the version imported, so a photo fixed again is imported again.
     imported: HashMap<String, u64>,
+    /// Her learned looks from the service: (id, title); "" = her overall look.
+    styles: Vec<(String, String)>,
+    styles_asked: bool,
+    style: String,
 }
 
 fn state() -> &'static Arc<Mutex<Studio>> {
@@ -195,6 +200,7 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Va
                 return Err("Выберите фото для обработки".into());
             }
             let brief = p.get("brief").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| with(|s| s.brief.clone()));
+            let style = p.get("style").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| with(|s| s.style.clone()));
             let n = files.len();
             with(|s| {
                 s.busy = true;
@@ -203,7 +209,7 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Va
                 s.job_id = None;
             });
             spawn(&ctx, move || {
-                let v = request("POST", "/api/jobs", &[("files", &files.join("\n")), ("brief", &brief)])?;
+                let v = request("POST", "/api/jobs", &[("files", &files.join("\n")), ("brief", &brief), ("style", &style)])?;
                 let jid = v.get("id").and_then(Value::as_str).ok_or("AI Студия не вернула номер задачи")?.to_string();
                 with(|s| {
                     s.job_id = Some(jid);
@@ -265,6 +271,45 @@ fn photo_in_job(app: &LightcraftApp, id: PhotoId) -> Option<String> {
 }
 
 // ------------------------------------------------------------------ panel
+/// Her learned looks, asked from the service once (again after it was unreachable).
+fn style_picker(ctx: &egui::Context, ui: &mut egui::Ui) {
+    let ask = with(|s| {
+        let ask = !s.styles_asked;
+        s.styles_asked = true;
+        ask
+    });
+    if ask {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let r = request("GET", "/api/styles", &[]);
+            with(|s| match r {
+                Ok(Value::Array(a)) => {
+                    s.styles = a
+                        .iter()
+                        .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v.get("title")?.as_str()?.to_string())))
+                        .collect();
+                }
+                _ => s.styles_asked = false,
+            });
+            ctx.request_repaint();
+        });
+    }
+    let (styles, mut cur) = with(|s| (s.styles.clone(), s.style.clone()));
+    if styles.is_empty() {
+        return;
+    }
+    let title = styles.iter().find(|(id, _)| *id == cur).map_or("Мой стиль", |(_, t)| t.as_str()).to_string();
+    ui.horizontal(|ui| {
+        ui.label("Стиль:");
+        egui::ComboBox::from_id_salt("aistudio-style").selected_text(title).width(ui.available_width()).show_ui(ui, |ui| {
+            for (id, t) in &styles {
+                ui.selectable_value(&mut cur, id.clone(), t);
+            }
+        });
+    });
+    with(|s| s.style = cur);
+}
+
 const STAGE: &[(&str, &str)] = &[("queued", "в очереди"), ("processing", "обрабатывается"), ("done", "готово"), ("error", "ошибка")];
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, active: PhotoId) {
@@ -291,6 +336,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, active: PhotoId) {
             .width(f32::INFINITY)
             .show(ui);
         with(|s| s.brief = brief);
+        style_picker(&ctx, ui);
         ui.add_enabled_ui(!busy && n > 0, |ui| {
             if crate::widgets::text_button(ui, "aistudio-process", &format!("Обработать ({n})"), true).clicked() {
                 if let Err(e) = app.run("aistudio.process", json!({})) {
